@@ -15,6 +15,7 @@ type Message struct {
 	RoomId    int
 	Content   string
 	ImageUrl  string
+	IsRevoked bool      `gorm:"default:false" json:"is_revoked"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -84,4 +85,33 @@ func GetLimitPrivateMsg(uid, toUId string,offset int) []map[string]interface{} {
 	}
 
 	return results
+}
+
+func RevokeMessage(msgId uint, userId int) (bool, string) {
+	var msg Message
+	ChatDB.First(&msg, msgId)
+
+	if msg.ID == 0 {
+		return false, "消息不存在"
+	}
+
+	if msg.UserId != userId {
+		return false, "只能撤回自己的消息"
+	}
+
+	if msg.IsRevoked {
+		return false, "消息已撤回"
+	}
+
+	timeDiff := time.Since(msg.CreatedAt).Minutes()
+	if timeDiff > 2 {
+		return false, "超过2分钟无法撤回"
+	}
+
+	msg.IsRevoked = true
+	msg.Content = "消息已撤回"
+	msg.ImageUrl = ""
+	ChatDB.Save(&msg)
+
+	return true, ""
 }

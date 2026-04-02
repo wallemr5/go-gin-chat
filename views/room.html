@@ -65,7 +65,7 @@
 
                     {{if eq $uid .user_id}}
 
-                        <li class="right">
+                        <li class="right" data-msg-id="{{ .id }}" data-created-at="{{ .created_at }}">
                             <img src="/static/images/user/{{ .avatar_id }}.png" alt="">
                             <b>{{ .username }}</b>
                             <i>{{ .created_at }}</i>
@@ -76,11 +76,12 @@
                                 {{else}}
                             <div><img class="load-img" data-src="{{ .image_url }}" src="https://cdn.jsdelivr.net/gh/hezhizheng/static-image-hosting@master/image-hosting/20210420094013_LVZYIITUUVRWREEE.jpg"/></div>
                                 {{end}}
+                            <span class="revoke-btn" style="cursor: pointer; color: #999; font-size: 12px; display: none;">撤回</span>
                         </li>
 
                     {{else}}
 
-                        <li class="left">
+                        <li class="left" data-msg-id="{{ .id }}">
                             <img src="/static/images/user/{{ .avatar_id }}.png" alt="">
                             <b>{{ .username }}</b>
                             <i>{{ .created_at }}</i>
@@ -128,7 +129,7 @@
 <script type="text/javascript" src="//s2.pstatp.com/cdn/expire-1-M/twitter-bootstrap/3.3.5/js/bootstrap.min.js"></script>
 <script type="text/javascript" src="/static/rolling/js/rolling.js"></script>
 <script type="text/javascript" src="/static/javascripts/websocket-heartbeat.js"></script>
-<script type="text/javascript" src="/static/javascripts/Public.js?t=312455345"></script>
+<script type="text/javascript" src="/static/javascripts/Public.js?v=202604021730&t=202604021730"></script>
 <script type="text/javascript" src="/static/emoji/emojionearea.min.js"></script>
 <script type="text/javascript" src="//s2.pstatp.com/cdn/expire-1-M/layer/3.1.1/layer.min.js"></script>
 <script type="text/javascript" src="/static/javascripts/load-msg-more.js?t=2"></script>

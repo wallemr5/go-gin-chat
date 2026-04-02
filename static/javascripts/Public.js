@@ -1,4 +1,6 @@
 
+console.log('=== Public.js 版本 20260402-1730 ===');
+
 let ws_protocol = document.location.protocol == "https:" ? "wss" : "ws"
 
 const websocketHeartbeatJsOptions = {
@@ -106,10 +108,12 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 						'</span></li>');
 					break;
 				case 3:
+					console.log('收到消息 (status=3):', received_msg);
 					if ( received_msg.data.uid != userInfo.uid && !isPrivateChat())
 					{
+						// 别人的消息
 						chat_info.html(chat_info.html() +
-							'<li class="left"><img src="/static/images/user/' +
+							'<li class="left" data-msg-id="' + received_msg.data.msg_id + '"><img src="/static/images/user/' +
 							received_msg.data.avatar_id +
 							'.png" alt=""><b>' +
 							received_msg.data.username +
@@ -118,12 +122,35 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 							'</i><div class="aaa">' +
 							received_msg.data.content +
 							'</div></li>');
+					} else if (received_msg.data.uid == userInfo.uid && !isPrivateChat()) {
+						// 自己的消息 - 正常显示（带撤回按钮）
+						console.log('显示自己的消息, msg_id:', received_msg.data.msg_id);
+						let msgHtml = '<li class="right" data-msg-id="' + received_msg.data.msg_id + '" data-created-at="' + Date.now() + '">' +
+							'<img src="/static/images/user/' + received_msg.data.avatar_id + '.png" alt="">' +
+							'<b>' + received_msg.data.username + '</b>' +
+							'<i>' + time + '</i>' +
+							'<div class="aaa">' + received_msg.data.content + '</div>' +
+							'<span class="revoke-btn" style="cursor: pointer; color: #999; font-size: 12px; display: none;">撤回</span>' +
+							'</li>';
+						chat_info.html(chat_info.html() + msgHtml);
+						console.log('消息已显示，msg_id:', received_msg.data.msg_id);
+						// 滚动到底部
+						toLow();
 					}
+					break;
+				case 6:
+					// 撤回消息
+					console.log('收到撤回通知:', received_msg);
+					handleRevokeMessage(received_msg.data.msg_id);
 					break;
 				case -1:
 					ws.close() // 主动close掉
 					isServeClose = 1
 					console.log("client 连接已关闭...");
+					break;
+				case -2:
+					// 撤回失败，显示错误信息
+					layer.msg(received_msg.data);
 					break;
 				case 4:
 					$('.popover-title').html('在线用户 '+ received_msg.data.count +' 人')
@@ -386,8 +413,8 @@ $(document).ready(function(){
 				status = 5
 			}
 
-
-			sends_message($('.room').attr('data-username'), $('.room').attr('data-avatar_id'), str); // sends_message(昵称,头像id,聊天内容);
+			// 不在本地显示，等服务器返回后再显示（确保有正确的 msg_id）
+			console.log('发送消息到服务器...');
 
 			let send_data = JSON.stringify({
 				"status": status,
@@ -403,9 +430,6 @@ $(document).ready(function(){
 			})
 
 			ws.send(send_data);
-
-			// 滚动条滚到最下面
-			toLow();
 
 		}
 
@@ -492,12 +516,21 @@ $(document).ready(function(){
 	$('.imgFileico').click(function(event) {
 		$('.imgFileBtn').click();
 	});
-	function sends_message (userName, userPortrait, message) {
+	function sends_message (userName, userPortrait, message, msgId = null) {
 		if(message!='') {
 
 			let myDate = new Date();
-			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString()
-			$('.main .chat_info').html($('.main .chat_info').html() + '<li class="right"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><div class="">' + message  +'</div></li>');
+			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString();
+			let createdAt = Date.now();
+			let msgHtml = '<li class="right" data-created-at="' + createdAt + '"' + (msgId ? ' data-msg-id="' + msgId + '"' : '') + '>' +
+				'<img src="/static/images/user/' + userPortrait + '.png" alt="">' +
+				'<b>' + userName + '</b>' +
+				'<i>' + time + '</i>' +
+				'<div class="">' + message + '</div>' +
+				'<span class="revoke-btn" style="cursor: pointer; color: #999; font-size: 12px; display: none;">撤回</span>' +
+				'</li>';
+			
+			$('.main .chat_info').html($('.main .chat_info').html() + msgHtml);
 		}
 	}
 	$('.text input').keypress(function(e) {
@@ -540,5 +573,90 @@ function toLow() {
 		scrollTop: $('.scrollbar-macosx.scroll-content.scroll-scrolly_visible').prop('scrollHeight')
 	}, 500);
 }
+
+// 处理撤回消息
+function handleRevokeMessage(msgId) {
+	console.log('处理撤回消息, msgId:', msgId);
+	let $msgLi = $('li[data-msg-id="' + msgId + '"]');
+	console.log('找到消息元素:', $msgLi.length);
+	if ($msgLi.length > 0) {
+		// 直接替换整个消息内容
+		let username = $msgLi.find('b').text();
+		let avatarId = $msgLi.find('img').attr('src');
+		let time = $msgLi.find('i').text();
+		$msgLi.html(
+			'<img src="' + avatarId + '" alt="">' +
+			'<b>' + username + '</b>' +
+			'<i>' + time + '</i>' +
+			'<div>消息已撤回</div>'
+		);
+		// 移除属性，防止再次显示撤回按钮
+		$msgLi.removeAttr('data-created-at');
+		console.log('撤回完成');
+	}
+}
+
+// 撤回消息请求
+function revokeMessage(msgId) {
+	let send_data = JSON.stringify({
+		"status": 6,
+		"data": {
+			"uid": $('.room').attr('data-uid').toString(),
+			"username": $('.room').attr('data-username'),
+			"room_id": $('.room').attr('data-room_id'),
+			"msg_id": msgId.toString()
+		}
+	});
+	ws.send(send_data);
+}
+
+// 检查并显示/隐藏撤回按钮
+function checkRevokeButtons() {
+	$('li.right[data-created-at]').each(function() {
+		let createdAt = parseInt($(this).attr('data-created-at'));
+		let now = Date.now();
+		let diffMinutes = (now - createdAt) / (1000 * 60);
+		
+		let $revokeBtn = $(this).find('.revoke-btn');
+		if (diffMinutes < 2 && !isNaN(diffMinutes)) {
+			$revokeBtn.show();
+		} else {
+			$revokeBtn.hide();
+		}
+	});
+}
+
+// 鼠标悬停显示撤回按钮
+$(document).on('mouseenter', 'li.right', function() {
+	let createdAt = parseInt($(this).attr('data-created-at'));
+	if (!isNaN(createdAt)) {
+		let now = Date.now();
+		let diffMinutes = (now - createdAt) / (1000 * 60);
+		if (diffMinutes < 2) {
+			$(this).find('.revoke-btn').show();
+		}
+	}
+});
+
+$(document).on('mouseleave', 'li.right', function() {
+	$(this).find('.revoke-btn').hide();
+});
+
+// 点击撤回按钮
+$(document).on('click', '.revoke-btn', function(e) {
+	e.stopPropagation();
+	let $li = $(this).closest('li');
+	let msgId = $li.attr('data-msg-id');
+	console.log('点击撤回按钮，msgId:', msgId);
+	if (msgId && confirm('确定要撤回这条消息吗？')) {
+		console.log('发送撤回请求');
+		revokeMessage(msgId);
+	} else {
+		console.log('取消撤回或没有 msgId');
+	}
+});
+
+// 定期检查撤回按钮显示状态
+setInterval(checkRevokeButtons, 1000);
 
 

@@ -43,6 +43,7 @@ type msgData struct {
 	Count    int           `json:"count"`
 	List     []interface{} `json:"list"`
 	Time     int64         `json:"time"`
+	MsgId    string        `json:"msg_id"`
 }
 
 // client & serve 的消息体
@@ -89,6 +90,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeRevoke = 6        // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -262,8 +264,11 @@ func write(done <-chan struct{}) {
 		case cl := <-sMsg:
 			serveMsgStr, _ := json.Marshal(cl)
 			switch cl.Status {
-			case msgTypeOnline, msgTypeSend:
-				notify(cl.Conn, string(serveMsgStr))
+			case msgTypeOnline:
+				notify(cl.Conn, string(serveMsgStr), false)
+			case msgTypeSend:
+				// 发送给所有用户（包括发送者自己）
+				notify(cl.Conn, string(serveMsgStr), true)
 			case msgTypeGetOnlineUser:
 				chNotify <- 1
 				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
@@ -274,7 +279,11 @@ func write(done <-chan struct{}) {
 				if toC != nil {
 					toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				}
+				// 私聊消息也发送给自己
+				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				<-chNotify
+			case msgTypeRevoke:
+				notify(cl.Conn, string(serveMsgStr), true)
 			}
 		case o := <-offline:
 			disconnect(o)
@@ -345,7 +354,7 @@ func findToUserCoonClient() interface{} {
 }
 
 // 统一消息发放
-func notify(conn *websocket.Conn, msg string) {
+func notify(conn *websocket.Conn, msg string, includeSelf bool) {
 	chNotify <- 1 // 利用channel阻塞 避免并发去对同一个连接发送消息出现panic: concurrent write to websocket connection这样的异常
 	// 读取clientMsg需要加锁
 	clientMsgLock.Lock()
@@ -355,7 +364,7 @@ func notify(conn *websocket.Conn, msg string) {
 	roomIdInt, _ := strconv.Atoi(roomId)
 	assignRoom := rooms[roomIdInt]
 	for _, con := range assignRoom {
-		if con.(wsClients).RemoteAddr != conn.RemoteAddr().String() {
+		if includeSelf || con.(wsClients).RemoteAddr != conn.RemoteAddr().String() {
 			con.(wsClients).Conn.WriteMessage(websocket.TextMessage, []byte(msg))
 		}
 	}
@@ -389,7 +398,7 @@ func disconnect(conn *websocket.Conn) {
 
 				item.(wsClients).Conn.Close()
 
-				notify(conn, disMsg)
+				notify(conn, disMsg, false)
 
 				return true
 			}
@@ -427,11 +436,10 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 	content := clientMsg.Data.Content
 	toUidStr := clientMsg.Data.ToUid
 	imageUrl := clientMsg.Data.ImageUrl
+	msgIdStr := clientMsg.Data.MsgId
 	clientMsgLock.Unlock()
 
 	roomIdInt, _ := strconv.Atoi(roomId)
-
-	//log.Println(reflect.TypeOf(var))
 
 	data := msgData{
 		Username: username,
@@ -454,9 +462,10 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 		// 保存消息
 		intUid, _ := strconv.Atoi(uid)
 
+		var savedMsg models.Message
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -464,20 +473,41 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 				"image_url":  imageUrl,
 			})
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
 				"room_id":    data.RoomId,
 			})
 		}
-
+		data.MsgId = strconv.Itoa(int(savedMsg.ID))
 	}
 
 	if status == msgTypeGetOnlineUser {
 		ro := rooms[roomIdInt]
 		data.Count = len(ro)
 		data.List = ro
+	}
+
+	if status == msgTypeRevoke {
+		log.Println("收到撤回请求，msgId:", msgIdStr, "uid:", uid, "roomId:", roomId)
+		intUid, _ := strconv.Atoi(uid)
+		msgIdUint, _ := strconv.ParseUint(msgIdStr, 10, 32)
+		success, errMsg := models.RevokeMessage(uint(msgIdUint), intUid)
+		if success {
+			log.Println("撤回成功，广播通知")
+			data.MsgId = msgIdStr
+			data.Content = "消息已撤回"
+			data.Uid = uid
+			data.RoomId = roomId
+		} else {
+			log.Println("撤回失败:", errMsg)
+			// 撤回失败，返回错误给发送者
+			chNotify <- 1
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"status":-2,"data":"`+errMsg+`"}`))
+			<-chNotify
+			return nil, msg{}
+		}
 	}
 
 	jsonStrServeMsg := msg{
