@@ -33,16 +33,19 @@ type wsClients struct {
 }
 
 type msgData struct {
-	Uid      string        `json:"uid"`
-	Username string        `json:"username"`
-	AvatarId string        `json:"avatar_id"`
-	ToUid    string        `json:"to_uid"`
-	Content  string        `json:"content"`
-	ImageUrl string        `json:"image_url"`
-	RoomId   string        `json:"room_id"`
-	Count    int           `json:"count"`
-	List     []interface{} `json:"list"`
-	Time     int64         `json:"time"`
+	Uid        string        `json:"uid"`
+	Username   string        `json:"username"`
+	AvatarId   string        `json:"avatar_id"`
+	ToUid      string        `json:"to_uid"`
+	Content    string        `json:"content"`
+	ImageUrl   string        `json:"image_url"`
+	RoomId     string        `json:"room_id"`
+	Count      int           `json:"count"`
+	List       []interface{} `json:"list"`
+	Time       int64         `json:"time"`
+	MsgId      uint          `json:"msg_id"`
+	IsRevoked  int           `json:"is_revoked"`
+	RevokeMsg  string        `json:"revoke_msg"`
 }
 
 // client & serve 的消息体
@@ -89,6 +92,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeRevoke = 6        // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -237,8 +241,18 @@ func read(c *websocket.Conn, done chan<- struct{}) {
 				}
 			}
 
-			_, serveMsg := formatServeMsgStr(status, c)
-			sMsg <- serveMsg
+			// 撤回消息特殊处理
+			if status == msgTypeRevoke {
+				serveMsg := msg{
+					Status: status,
+					Data:   clientMsg.Data,
+					Conn:   c,
+				}
+				sMsg <- serveMsg
+			} else {
+				_, serveMsg := formatServeMsgStr(status, c)
+				sMsg <- serveMsg
+			}
 		}
 	}
 }
@@ -274,6 +288,11 @@ func write(done <-chan struct{}) {
 				if toC != nil {
 					toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				}
+				<-chNotify
+			case msgTypeRevoke:
+				chNotify <- 1
+				// 撤回消息通知
+				notifyRevoke(cl)
 				<-chNotify
 			}
 		case o := <-offline:
@@ -454,9 +473,10 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 		// 保存消息
 		intUid, _ := strconv.Atoi(uid)
 
+		var savedMsg models.Message
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -464,14 +484,16 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 				"image_url":  imageUrl,
 			})
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
 				"room_id":    data.RoomId,
 			})
 		}
-
+		
+		// 返回消息ID用于撤回
+		data.MsgId = savedMsg.ID
 	}
 
 	if status == msgTypeGetOnlineUser {
@@ -512,4 +534,63 @@ func GetOnlineUserCount() int {
 
 func GetOnlineRoomUserCount(roomId int) int {
 	return len(rooms[roomId])
+}
+
+// notifyRevoke 通知撤回消息
+func notifyRevoke(cl msg) {
+	// 读取clientMsg需要加锁
+	clientMsgLock.Lock()
+	msgId := clientMsg.Data.MsgId
+	uid := clientMsg.Data.Uid
+	roomId := clientMsg.Data.RoomId
+	toUid := clientMsg.Data.ToUid
+	clientMsgLock.Unlock()
+
+	intUid, _ := strconv.Atoi(uid)
+	
+	// 执行撤回操作
+	success, revokeMsg := models.RevokeMessage(msgId, intUid)
+	
+	data := msgData{
+		Uid:       uid,
+		RoomId:    roomId,
+		ToUid:     toUid,
+		MsgId:     msgId,
+		Time:      time.Now().UnixNano() / 1e6,
+		RevokeMsg: revokeMsg,
+	}
+	
+	if success {
+		data.IsRevoked = 1
+		data.Content = "消息已撤回"
+	} else {
+		data.IsRevoked = 0
+		data.Content = revokeMsg
+	}
+
+	jsonStrServeMsg := msg{
+		Status: msgTypeRevoke,
+		Data:   data,
+		Conn:   cl.Conn,
+	}
+	serveMsgStr, _ := json.Marshal(jsonStrServeMsg)
+
+	roomIdInt, _ := strconv.Atoi(roomId)
+	
+	// 私聊撤回
+	if toUid != "" && toUid != "0" {
+		// 发送给目标用户
+		toC := findToUserCoonClient()
+		if toC != nil {
+			toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+		}
+		// 发送给自己
+		cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+	} else {
+		// 群聊撤回 - 广播给房间内所有人
+		assignRoom := rooms[roomIdInt]
+		for _, con := range assignRoom {
+			con.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+		}
+	}
 }

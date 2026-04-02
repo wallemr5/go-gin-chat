@@ -9,6 +9,29 @@
     <link rel="stylesheet" href="/static/stylesheets/style.css">
     <link rel="stylesheet" href="/static/emoji/emojionearea.min.css">
     <link rel="shortcut icon" href="/static/favicon.ico" type="image/x-icon" />
+    <style>
+        .chat_info li.revoked {
+            opacity: 0.7;
+        }
+        .chat_info li {
+            position: relative;
+        }
+        .chat_info li .revoke-btn {
+            font-size: 12px;
+            color: #666;
+            text-decoration: none;
+            padding: 2px 8px;
+            border: 1px solid #ccc;
+            border-radius: 3px;
+            background: #f0f0f0;
+            margin-left: 10px;
+            cursor: pointer;
+        }
+        .chat_info li .revoke-btn:hover {
+            background: #e0e0e0;
+            color: #333;
+        }
+    </style>
 </head>
 <body id="body-room" class="room" data-uid="{{ .user_info.uid }}" data-username="{{ .user_info.username }}"
       data-avatar_id="{{ .user_info.avatar_id }}" data-room_id="{{ .room_id }}">
@@ -65,30 +88,39 @@
 
                     {{if eq $uid .user_id}}
 
-                        <li class="right">
+                        <li class="right {{if eq .is_revoked 1}}revoked{{end}}" data-msg-id="{{ .id }}" data-user-id="{{ .user_id }}">
                             <img src="/static/images/user/{{ .avatar_id }}.png" alt="">
                             <b>{{ .username }}</b>
                             <i>{{ .created_at }}</i>
+                            {{ if eq .is_revoked 0 }}
+                            <a href="javascript:;" class="revoke-btn" onclick="sendRevokeMessage({{ .id }}, '0')">撤回</a>
+                            {{ end }}
 
-                            {{ if eq .image_url $nullSrl }}
-
-                            <div>{{ .content }}</div>
+                            {{ if eq .is_revoked 1 }}
+                                <div><span style="color: #999; font-style: italic;">消息已撤回</span></div>
+                            {{ else }}
+                                {{ if eq .image_url $nullSrl }}
+                                    <div>{{ .content }}</div>
                                 {{else}}
-                            <div><img class="load-img" data-src="{{ .image_url }}" src="https://cdn.jsdelivr.net/gh/hezhizheng/static-image-hosting@master/image-hosting/20210420094013_LVZYIITUUVRWREEE.jpg"/></div>
+                                    <div><img class="load-img" data-src="{{ .image_url }}" src="https://cdn.jsdelivr.net/gh/hezhizheng/static-image-hosting@master/image-hosting/20210420094013_LVZYIITUUVRWREEE.jpg"/></div>
                                 {{end}}
+                            {{end}}
                         </li>
 
                     {{else}}
 
-                        <li class="left">
+                        <li class="left {{if eq .is_revoked 1}}revoked{{end}}" data-msg-id="{{ .id }}" data-user-id="{{ .user_id }}">
                             <img src="/static/images/user/{{ .avatar_id }}.png" alt="">
                             <b>{{ .username }}</b>
                             <i>{{ .created_at }}</i>
-                            {{ if eq .image_url $nullSrl }}
-
-                                <div>{{ .content }}</div>
-                            {{else}}
-                                <div><img class="load-img" data-src="{{ .image_url }}" src="https://cdn.jsdelivr.net/gh/hezhizheng/static-image-hosting@master/image-hosting/20210420094013_LVZYIITUUVRWREEE.jpg"/></div>
+                            {{ if eq .is_revoked 1 }}
+                                <div><span style="color: #999; font-style: italic;">消息已撤回</span></div>
+                            {{ else }}
+                                {{ if eq .image_url $nullSrl }}
+                                    <div>{{ .content }}</div>
+                                {{else}}
+                                    <div><img class="load-img" data-src="{{ .image_url }}" src="https://cdn.jsdelivr.net/gh/hezhizheng/static-image-hosting@master/image-hosting/20210420094013_LVZYIITUUVRWREEE.jpg"/></div>
+                                {{end}}
                             {{end}}
                         </li>
 
@@ -121,6 +153,13 @@
         </div>
     </div>
 </div>
+
+<!-- 右键菜单 -->
+<div id="context-menu" class="context-menu" style="display: none;">
+    <ul>
+        <li id="revoke-msg">撤回消息</li>
+    </ul>
+</div>
 </body>
 
 
@@ -128,7 +167,7 @@
 <script type="text/javascript" src="//s2.pstatp.com/cdn/expire-1-M/twitter-bootstrap/3.3.5/js/bootstrap.min.js"></script>
 <script type="text/javascript" src="/static/rolling/js/rolling.js"></script>
 <script type="text/javascript" src="/static/javascripts/websocket-heartbeat.js"></script>
-<script type="text/javascript" src="/static/javascripts/Public.js?t=312455345"></script>
+<script type="text/javascript" src="/static/javascripts/Public.js?t=999999999"></script>
 <script type="text/javascript" src="/static/emoji/emojionearea.min.js"></script>
 <script type="text/javascript" src="//s2.pstatp.com/cdn/expire-1-M/layer/3.1.1/layer.min.js"></script>
 <script type="text/javascript" src="/static/javascripts/load-msg-more.js?t=2"></script>
@@ -148,6 +187,41 @@
 
         // 滚动到底部
         toLow();
+
+        // 右键菜单功能
+        let contextMenu = $('#context-menu');
+        let currentMsgId = null;
+        let currentToUid = "0";
+
+        // 右键点击消息
+        $(document).on('contextmenu', '.chat_info li.right', function(e) {
+            e.preventDefault();
+            // 检查是否是已撤回的消息
+            if ($(this).hasClass('revoked')) {
+                return;
+            }
+            currentMsgId = $(this).data('msg-id');
+            currentToUid = "0";
+            
+            // 显示右键菜单
+            contextMenu.css({
+                top: e.pageY + 'px',
+                left: e.pageX + 'px'
+            }).show();
+        });
+
+        // 点击其他地方隐藏菜单
+        $(document).click(function() {
+            contextMenu.hide();
+        });
+
+        // 撤回消息
+        $('#revoke-msg').click(function() {
+            if (currentMsgId) {
+                sendRevokeMessage(currentMsgId, currentToUid);
+            }
+            contextMenu.hide();
+        });
     });
 </script>
 
